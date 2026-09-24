@@ -855,7 +855,11 @@ class ZNP:
         except ValueError:
             # Some commands can be received corrupted. They are not useful:
             # https://github.com/home-assistant/core/issues/50005
-            if command_cls == c.ZDO.ParentAnnceRsp.Callback:
+            # OSRAM Lightify devices append two bytes to a NOT_SUPPORTED MgmtRtgRsp
+            if command_cls in (
+                c.ZDO.ParentAnnceRsp.Callback,
+                c.ZDO.MgmtRtgRsp.Callback,
+            ):
                 LOGGER.warning("Failed to parse broken %s as %s", frame, command_cls)
                 return False
 

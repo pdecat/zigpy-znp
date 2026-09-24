@@ -1,8 +1,10 @@
 import asyncio
+import logging
 
 import pytest
 
 import zigpy_znp.commands as c
+import zigpy_znp.frames as frames
 import zigpy_znp.types as t
 from zigpy_znp.utils import deduplicate_commands
 
@@ -343,3 +345,26 @@ async def test_wait_for_responses(connected_znp):
     znp.frame_received(c.UTIL.TimeAlive.Rsp(Seconds=10).to_frame())
     assert future3.done()
     assert (await future3) == c.UTIL.TimeAlive.Rsp(Seconds=10)
+
+
+@pytest.mark.parametrize(
+    ("command_cls", "data"),
+    [
+        # The child list is cut short
+        (c.ZDO.ParentAnnceRsp.Callback, b"\x34\x12\x00\x01"),
+        # OSRAM Lightify devices append two bytes to a NOT_SUPPORTED status
+        (c.ZDO.MgmtRtgRsp.Callback, b"\x1d\xc2\x84\x00\x32"),
+    ],
+    ids=["ParentAnnceRsp-truncated", "MgmtRtgRsp-trailing-bytes"],
+)
+async def test_broken_frame_ignored(connected_znp, caplog, command_cls, data):
+    znp, _ = connected_znp
+    frame = frames.GeneralFrame(command_cls.header, data)
+
+    with pytest.raises(ValueError):
+        command_cls.from_frame(frame)
+
+    with caplog.at_level(logging.WARNING):
+        assert znp.frame_received(frame) is False
+
+    assert "Failed to parse broken" in caplog.text
