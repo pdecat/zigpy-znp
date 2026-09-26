@@ -21,7 +21,11 @@ from zigpy_znp import uart
 import zigpy_znp.commands as c
 import zigpy_znp.config as conf
 import zigpy_znp.const as const
-from zigpy_znp.exceptions import CommandNotRecognized, InvalidCommandResponse
+from zigpy_znp.exceptions import (
+    CommandNotRecognized,
+    InvalidCommandResponse,
+    UnexpectedReset,
+)
 from zigpy_znp.frames import GeneralFrame
 import zigpy_znp.logger as log
 from zigpy_znp.nvram import NVRAMHelper
@@ -895,6 +899,9 @@ class ZNP:
         if not matched:
             self._unhandled_command(command)
 
+            if isinstance(command, c.SYS.ResetInd.Callback):
+                self._unexpected_reset(command)
+
         return matched
 
     def _unhandled_command(self, command: t.CommandBase):
@@ -903,6 +910,29 @@ class ZNP:
         """
 
         LOGGER.debug("Command was not handled")
+
+    def _unexpected_reset(self, command: c.SYS.ResetInd.Callback) -> None:
+        """
+        Called when the coordinator announces a reset nobody was waiting for. Every
+        reset we ask for is awaited with a `SYS.ResetInd` listener, so an unhandled one
+        means the stack came back up on its own (watchdog, brown-out, crash), with the
+        network not started and no endpoint registered. Requests will keep getting
+        answered, so nothing else would notice: report the connection as lost and let
+        the application reconnect.
+        """
+
+        if self._app is None:
+            LOGGER.debug("The coordinator reset unexpectedly, nobody to notify")
+            return
+
+        LOGGER.warning(
+            "The coordinator reset unexpectedly (reason: %s), reconnecting",
+            command.Reason,
+        )
+
+        self.connection_lost(
+            UnexpectedReset(f"Unexpected coordinator reset: {command}")
+        )
 
     @contextlib.asynccontextmanager
     async def capture_responses(self, responses):
