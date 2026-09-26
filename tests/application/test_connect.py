@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import zigpy_znp.config as conf
+from zigpy_znp.exceptions import UnexpectedReset
 from zigpy_znp.uart import connect as uart_connect
 from zigpy_znp.zigbee.application import ControllerApplication
 
@@ -115,6 +116,24 @@ async def test_shutdown_from_app(device, mocker, make_application):
 
     # And the serial connection should have been closed
     assert transport.close.call_count >= 1
+
+
+@pytest.mark.parametrize("device", FORMED_DEVICES)
+async def test_unexpected_reset_is_a_lost_connection(device, mocker, make_application):
+    app, znp_server = make_application(server_cls=device)
+    await app.startup(auto_form=False)
+
+    connection_lost = mocker.spy(app, "connection_lost")
+
+    # The coordinator reboots on its own, nobody asked for it
+    znp_server.send(znp_server.reset_req(None, _handle_startup_reset=False))
+    await asyncio.sleep(0.01)
+
+    connection_lost.assert_called_once()
+    (exc,) = connection_lost.call_args.args
+    assert isinstance(exc, UnexpectedReset)
+
+    await app.shutdown()
 
 
 async def test_clean_shutdown(make_application):
