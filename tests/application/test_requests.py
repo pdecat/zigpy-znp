@@ -1032,7 +1032,13 @@ async def test_send_packet_failure(device, make_application, mocker):
 
 
 @pytest.mark.parametrize("device", FORMED_DEVICES)
-async def test_send_packet_failure_disconnected(device, make_application, mocker):
+@pytest.mark.parametrize(
+    "tx_options",
+    [zigpy_t.TransmitOptions.NONE, zigpy_t.TransmitOptions.FORCE_ROUTE_DISCOVERY],
+)
+async def test_send_packet_failure_disconnected(
+    device, tx_options, make_application, mocker
+):
     app, znp_server = make_application(server_cls=device)
     await app.startup(auto_form=False)
 
@@ -1047,6 +1053,7 @@ async def test_send_packet_failure_disconnected(device, make_application, mocker
         profile_id=0x1234,
         cluster_id=0x0006,
         data=zigpy_t.SerializableBytes(b"test data"),
+        tx_options=tx_options,
     )
 
     with pytest.raises(zigpy.exceptions.DeliveryError) as excinfo:
