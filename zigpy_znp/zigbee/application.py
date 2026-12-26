@@ -37,6 +37,9 @@ EXTENDED_DATA_CONFIRM_TIMEOUT = 30
 DEVICE_JOIN_MAX_DELAY = 5
 LED_CONTROL_TIMEOUT = 0.5
 ROUTE_DISCOVERY_DELAY = 0.1 * 13
+# A device that keeps rejoining through the same parent has its route rediscovered at
+# most this often
+REJOIN_ROUTE_DISCOVERY_INTERVAL = 60 * 60
 # First Koenkk Z-Stack 3.x.0 build with child aging enabled (and Xiaomi exempted)
 CHILD_AGING_MIN_BUILD_ID = 20230507
 
@@ -53,6 +56,9 @@ class ControllerApplication(zigpy.application.ControllerApplication):
         self._version_rsp = None
         # Joins waiting for an announcement: the joining NWK and the timer, by IEEE
         self._join_announce_tasks: dict[t.EUI64, tuple[t.NWK, asyncio.TimerHandle]] = {}
+
+        # NWK, parent and time of the last route discovery started by a join
+        self._join_route_discoveries: dict[t.EUI64, tuple[t.NWK, t.NWK, float]] = {}
 
     ##################################################################
     # Implementation of the core zigpy ControllerApplication methods #
@@ -511,6 +517,29 @@ class ControllerApplication(zigpy.application.ControllerApplication):
 
         self.handle_relays(nwk=msg.DstAddr, relays=msg.Relays)
 
+    def _should_discover_route_on_join(self, msg: c.ZDO.TCDevInd.Callback) -> bool:
+        """
+        Whether a joining device needs a route discovery, which floods the network. A
+        device can rejoin every few minutes through the same parent and with the same
+        NWK, its route does not change then.
+        """
+
+        now = asyncio.get_running_loop().time()
+        last = self._join_route_discoveries.get(msg.SrcIEEE)
+
+        if last is not None:
+            nwk, parent_nwk, when = last
+
+            if (
+                nwk == msg.SrcNwk
+                and parent_nwk == msg.ParentNwk
+                and now - when < REJOIN_ROUTE_DISCOVERY_INTERVAL
+            ):
+                return False
+
+        self._join_route_discoveries[msg.SrcIEEE] = (msg.SrcNwk, msg.ParentNwk, now)
+        return True
+
     def on_zdo_tc_device_join(self, msg: c.ZDO.TCDevInd.Callback) -> None:
         """
         ZDO trust center device join callback.
@@ -520,7 +549,9 @@ class ControllerApplication(zigpy.application.ControllerApplication):
 
         # Perform route discovery (just in case) when a device joins the network so that
         # we can begin initialization as soon as possible.
-        self.create_task(self._discover_route(msg.SrcNwk))
+        if self._should_discover_route_on_join(msg):
+            LOGGER.debug("Discovering a route to %s: it joined", msg.SrcNwk)
+            self.create_task(self._discover_route(msg.SrcNwk))
 
         if msg.SrcIEEE in self._join_announce_tasks:
             _, handle = self._join_announce_tasks.pop(msg.SrcIEEE)
@@ -968,6 +999,10 @@ class ControllerApplication(zigpy.application.ControllerApplication):
                 and self._znp is not None
             ):
                 try:
+                    LOGGER.debug(
+                        "Discovering a route to %s: a request is retried",
+                        dst_addr.address,
+                    )
                     await self._discover_route(dst_addr.address)
                 except (CommandNotRecognized, InvalidCommandResponse) as e:
                     LOGGER.debug(
@@ -1001,6 +1036,10 @@ class ControllerApplication(zigpy.application.ControllerApplication):
                             )
 
                             if route_status.Status != c.zdo.RoutingStatus.SUCCESS:
+                                LOGGER.debug(
+                                    "Discovering a route to %s: none for a ZDO request",
+                                    dst_addr.address,
+                                )
                                 await self._discover_route(dst_addr.address)
 
                         await self._send_request_raw(
@@ -1050,6 +1089,11 @@ class ControllerApplication(zigpy.application.ControllerApplication):
                                 tried_assoc_remove = True
 
                                 # Route discovery must be performed right after
+                                LOGGER.debug(
+                                    "Discovering a route to %s: child removed after %r",
+                                    device.nwk,
+                                    e.response.Status,
+                                )
                                 await self._discover_route(device.nwk)
                             except CommandNotRecognized:
                                 LOGGER.debug(
@@ -1076,6 +1120,11 @@ class ControllerApplication(zigpy.application.ControllerApplication):
                                 )
                             )
                         ):
+                            LOGGER.debug(
+                                "Discovering a route to %s: %r",
+                                device.nwk,
+                                e.response.Status,
+                            )
                             await self._discover_route(device.nwk)
                             continue
 

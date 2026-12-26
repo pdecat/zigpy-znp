@@ -283,6 +283,53 @@ async def test_on_zdo_device_join_and_announce_fast(device, make_application, mo
     await app.shutdown()
 
 
+@pytest.mark.parametrize("device", [FormedLaunchpadCC26X2R1])
+async def test_on_zdo_device_rejoin_route_discovery(device, make_application, mocker):
+    # A device in a rejoin loop must not flood the network with route discoveries
+    app, znp_server = make_application(server_cls=device)
+    await app.startup(auto_form=False)
+
+    mocker.patch.object(app, "handle_join")
+    discover_route = mocker.patch.object(app, "_discover_route")
+
+    dev = app.add_initialized_device(
+        ieee=t.EUI64.convert("11:22:33:44:55:66:77:88"), nwk=0x1234
+    )
+    other = app.add_initialized_device(
+        ieee=t.EUI64.convert("11:22:33:44:55:66:77:99"), nwk=0x5678
+    )
+
+    def join(ieee, nwk, parent):
+        discover_route.reset_mock()
+        app.on_zdo_tc_device_join(
+            c.ZDO.TCDevInd.Callback(SrcNwk=nwk, SrcIEEE=ieee, ParentNwk=parent)
+        )
+        return [call.args[0] for call in discover_route.mock_calls]
+
+    assert join(dev.ieee, 0x1234, 0x0001) == [0x1234]
+
+    # Same parent and NWK: the route is still the same
+    assert join(dev.ieee, 0x1234, 0x0001) == []
+    assert join(dev.ieee, 0x1234, 0x0001) == []
+
+    # Another device is not affected
+    assert join(other.ieee, 0x5678, 0x0001) == [0x5678]
+
+    # A new parent or a new NWK needs a new route
+    assert join(dev.ieee, 0x1234, 0x0002) == [0x1234]
+    assert join(dev.ieee, 0x4321, 0x0002) == [0x4321]
+    assert join(dev.ieee, 0x4321, 0x0002) == []
+
+    # So does a rejoin a long time after the last discovery
+    mocker.patch("zigpy_znp.zigbee.application.REJOIN_ROUTE_DISCOVERY_INTERVAL", new=0)
+    assert join(dev.ieee, 0x4321, 0x0002) == [0x4321]
+
+    # The join itself is always handled
+    assert app.handle_join.call_count == 8
+
+    await app.shutdown()
+
+
 @mock.patch("zigpy_znp.zigbee.application.DEVICE_JOIN_MAX_DELAY", new=0.1)
 @pytest.mark.parametrize("device", FORMED_DEVICES)
 async def test_on_zdo_device_join_and_announce_slow(device, make_application, mocker):
